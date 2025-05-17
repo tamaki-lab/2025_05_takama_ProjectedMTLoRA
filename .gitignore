@@ -144,3 +144,14 @@ output/
 *.ptl
 *.dec
 wandb/*
+
+# Python linter/formatter tools
+.flake8
+.pep8
+.pylintrc
+pyproject.toml
+pyrightconfig.json
+.vscode
+
+# dataset
+data/PASCAL_MT

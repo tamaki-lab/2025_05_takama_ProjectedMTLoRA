@@ -254,12 +254,13 @@ def main(config):
     if config.MODEL.MTLORA.ENABLED:
         if config.MODEL.MTLORA.FREEZE_PRETRAINED:
             print("\nMarking LoRA params only as trainable:")
-            mark_only_lora_as_trainable(model.backbone,
-                                        bias=config.MODEL.MTLORA.BIAS,
-                                        freeze_patch_embed=config.TRAIN.FREEZE_PATCH_EMBED,
-                                        freeze_norm=config.TRAIN.FREEZE_LAYER_NORM,
-                                        free_relative_bias=config.TRAIN.FREEZE_RELATIVE_POSITION_BIAS,
-                                        freeze_downsample_reduction=True if config.MODEL.MTLORA.DOWNSAMPLER_ENABLED else config.TRAIN.FREEZE_DOWNSAMPLE_REDUCTION)
+            mark_only_lora_as_trainable(
+                model.backbone,
+                bias=config.MODEL.MTLORA.BIAS,
+                freeze_patch_embed=config.TRAIN.FREEZE_PATCH_EMBED,
+                freeze_norm=config.TRAIN.FREEZE_LAYER_NORM,
+                free_relative_bias=config.TRAIN.FREEZE_RELATIVE_POSITION_BIAS,
+                freeze_downsample_reduction=True if config.MODEL.MTLORA.DOWNSAMPLER_ENABLED else config.TRAIN.FREEZE_DOWNSAMPLE_REDUCTION)
         else:
             print("Marking all layers as trainable")
     if config.MODEL.FREEZE_BACKBONE:
@@ -310,7 +311,18 @@ Total params without LoRA:  {total_model_params_without_lora:,} (trainable ratio
     logger.info('Training time {}'.format(total_time_str))
 
 
-def train_one_epoch(config, model, criterion, data_loader, optimizer, epoch, mixup_fn, lr_scheduler, loss_scaler, task=None, teacher=None):
+def train_one_epoch(
+        config,
+        model,
+        criterion,
+        data_loader,
+        optimizer,
+        epoch,
+        mixup_fn,
+        lr_scheduler,
+        loss_scaler,
+        task=None,
+        teacher=None):
     model.train()
     optimizer.zero_grad()
 
