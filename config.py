@@ -324,6 +324,9 @@ _C.MODEL.MTLORA.PROJ_ENABLED = True
 _C.MODEL.MTLORA.FC1_ENABLED = True
 _C.MODEL.MTLORA.FC2_ENABLED = True
 _C.MODEL.MTLORA.DOWNSAMPLER_ENABLED = False
+# subspace constraints and tasks LoRAs separation
+_C.MODEL.MTLORA.SC_ENABLED = False
+_C.MODEL.MTLORA.SC_THRESHOLD = 0.95
 
 
 def _update_config_from_file(config, cfg_file):
@@ -546,8 +549,7 @@ def update_config(config, args):
         config.MODEL.MTLORA.SCALE_PER_TASK_LIST = []
         for i in range(len(config.MODEL.SWIN.DEPTHS)):
             layer_task_r = {
-                'shared': config.MODEL.MTLORA.R[i] if 'shared' not in config.MODEL.MTLORA.R_PER_TASK else config.MODEL.MTLORA.R_PER_TASK['shared'][i]
-            }
+                'shared': config.MODEL.MTLORA.R[i] if 'shared' not in config.MODEL.MTLORA.R_PER_TASK else config.MODEL.MTLORA.R_PER_TASK['shared'][i]}
             layer_task_scale = {
             }
             for task in config.TASKS:

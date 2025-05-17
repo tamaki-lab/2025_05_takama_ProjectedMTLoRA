@@ -35,7 +35,7 @@ from data import build_loader
 from lr_scheduler import build_scheduler
 from optimizer import build_optimizer
 from logger import create_logger
-from utils import load_checkpoint, load_pretrained, save_checkpoint, NativeScalerWithGradNormCount, auto_resume_helper
+from utils import load_checkpoint, load_pretrained, save_checkpoint, NativeScalerWithGradNormCount, auto_resume_helper, make_subspaces_dict
 
 from mtl_loss_schemes import MultiTaskLoss, get_loss
 from evaluation.evaluate_utils import PerformanceMeter, get_output
@@ -151,7 +151,12 @@ def main(config):
 
     logger.info(f"Creating model:{config.MODEL.TYPE}/{config.MODEL.NAME}")
     teacher = None
-    model = build_model(config)
+
+    if config.MODEL.MTLORA.SC_ENABLED and config.MTL:
+        subspaces_dict = make_subspaces_dict(config)
+        model = build_model(config, subspaces_dict=subspaces_dict)
+    else:
+        model = build_model(config)
     if config.MTL:
         model = build_mtl_model(model, config)
 

@@ -396,7 +396,7 @@ def normalize(arr, t_min=0, t_max=255):
     diff = t_max - t_min
     diff_arr = arr.max() - arr.min()
     for i in arr:
-        temp = (((i - arr.min())*diff)/diff_arr) + t_min
+        temp = (((i - arr.min()) * diff) / diff_arr) + t_min
         norm_arr.append(temp)
     res = np.array(norm_arr)
     return res
@@ -419,14 +419,18 @@ def save_imgs_mtl(batch_imgs, batch_labels, batch_predictions, path, id):
             print(np.sum(labels[task] != 255))
             labels[task] = labels[task] != 255
             predictions[task] = predictions[task] != 225
-            batch_imgs = 255*(batch_imgs-torch.min(batch_imgs)) / \
-                (torch.max(batch_imgs)-torch.min(batch_imgs))
-            semseg = torchvision.utils.draw_segmentation_masks(batch_imgs[0].cpu().detach().to(torch.uint8),
-                                                               batch_predictions[task][0].to(torch.bool), colors="blue", alpha=0.5)
+            batch_imgs = 255 * (batch_imgs - torch.min(batch_imgs)) / \
+                (torch.max(batch_imgs) - torch.min(batch_imgs))
+            semseg = torchvision.utils.draw_segmentation_masks(
+                batch_imgs[0].cpu().detach().to(
+                    torch.uint8), batch_predictions[task][0].to(
+                    torch.bool), colors="blue", alpha=0.5)
             Image.fromarray(semseg.numpy().transpose((1, 2, 0))
                             ).save(f'{path}/{id}_{task}_pred.png')
-            semseg = torchvision.utils.draw_segmentation_masks(batch_imgs[0].cpu().detach().to(torch.uint8),
-                                                               batch_labels[task][0].to(torch.bool), colors="blue", alpha=0.5)
+            semseg = torchvision.utils.draw_segmentation_masks(
+                batch_imgs[0].cpu().detach().to(
+                    torch.uint8), batch_labels[task][0].to(
+                    torch.bool), colors="blue", alpha=0.5)
             Image.fromarray(semseg.numpy().transpose((1, 2, 0))
                             ).save(f'{path}/{id}_{task}_gt.png')
         else:
@@ -437,3 +441,59 @@ def save_imgs_mtl(batch_imgs, batch_labels, batch_predictions, path, id):
                 f'{path}/{id}_{task}_gt.png')
             Image.fromarray(predictions[task].astype(np.uint8)).save(
                 f'{path}/{id}_{task}_pred.png')
+
+
+def is_target_parameter(name: str) -> bool:
+    """
+    パラメータ名が SVD 処理対象かを判定する。
+    """
+    target_patterns = [
+        'attn.proj.weight',
+        'mlp.fc1.weight',
+        'mlp.fc2.weight',
+    ]
+    return any(pattern in name for pattern in target_patterns)
+
+
+def compute_model_svd_subspaces(weight: torch.Tensor, threshold: float) -> dict:
+    if weight.dim() != 2:
+        raise ValueError("Weight tensor must be 2D for SVD computation.")
+    u, s, _ = torch.linalg.svd(weight, full_matrices=False)
+    cumulative_variance = torch.cumsum(s ** 2, dim=0) / torch.sum(s ** 2)
+    rank = int(torch.sum(cumulative_variance <= threshold).item())
+    nullity = min(weight.shape[0], weight.shape[1]) - rank
+    if nullity > 0:
+        u_space = u[:, :rank]
+        u_null_space = u[:, rank:]
+    else:
+        u_space = torch.empty((weight.shape[0], 0), dtype=u.dtype, device=u.device)
+        u_null_space = torch.empty((0, weight.shape[0]), dtype=u.dtype, device=u.device)
+    return {"U_space": u_space, "U_null_space": u_null_space}
+
+
+def make_subspaces_dict(config):
+    resume_path = config.MODEL.RESUME_BACKBONE
+    if resume_path.startswith('https'):
+        checkpoint = torch.hub.load_state_dict_from_url(
+            resume_path, map_location='cpu', check_hash=True)
+    else:
+        checkpoint = torch.load(resume_path, map_location='cpu')
+
+    skip_decoder = config.TRAIN.SKIP_DECODER_CKPT
+
+    model_state = {k: v for k, v in checkpoint["model"].items(
+    ) if not k.startswith("decoders")} if skip_decoder else checkpoint["model"]
+
+    subspaces_dict = {}
+    for name, param in model_state.items():
+        if "qkv.weight" in name and param.data.dim() == 2:
+            w_q, w_k, w_v = torch.chunk(param.data, 3, dim=0)
+            for suffix, w in zip(["query", "key", "value"], [w_q, w_k, w_v]):
+                # example: "layer1.attn.qkv.weight" → "layer1.attn.query.weight"
+                new_name = name.replace("qkv", suffix)
+                subspaces_dict[new_name] = compute_model_svd_subspaces(w, config.MODEL.MTLORA.SC_THRESHOLD)
+
+        elif is_target_parameter(name) and param.data.dim() == 2:
+            subspaces_dict[name] = compute_model_svd_subspaces(param.data, config.MODEL.MTLORA.SC_THRESHOLD)
+
+    return subspaces_dict
