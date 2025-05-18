@@ -324,9 +324,13 @@ _C.MODEL.MTLORA.PROJ_ENABLED = True
 _C.MODEL.MTLORA.FC1_ENABLED = True
 _C.MODEL.MTLORA.FC2_ENABLED = True
 _C.MODEL.MTLORA.DOWNSAMPLER_ENABLED = False
-# subspace constraints and tasks LoRAs separation
+# subspace constraints
 _C.MODEL.MTLORA.SC_ENABLED = False
 _C.MODEL.MTLORA.SC_THRESHOLD = 0.95
+# tasks LoRAs separation
+_C.MODEL.MTLORA.DS_ENABLED = False
+_C.MODEL.MTLORA.DS_SUBSEP_THRESHOLD = 1e-7
+_C.MODEL.MTLORA.DS_ORTH_THRESHOLD = 1
 
 
 def _update_config_from_file(config, cfg_file):

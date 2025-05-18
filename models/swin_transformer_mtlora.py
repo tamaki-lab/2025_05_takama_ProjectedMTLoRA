@@ -95,17 +95,25 @@ class Mlp(SubspaceModule):
                 trainable_scale_per_task=mtlora.TRAINABLE_SCALE_PER_TASK,
                 shared_mode=mtlora.SHARED_MODE,
                 space=(
-                    self.get_space(
-                        layer_idx,
-                        depth,
-                        "mlp.fc1") if (
-                        lora or mtlora.INTERMEDIATE_SPECIALIZATION) else None),
+                    None
+                    if subspaces_dict is None
+                    else (
+                        self.get_space(layer_idx, depth, "mlp.fc1")
+                        if (
+                            lora or mtlora.INTERMEDIATE_SPECIALIZATION)
+                        else None
+                    )
+                ),
                 left_null_space=(
-                    self.get_left_null_space(
-                        layer_idx,
-                        depth,
-                        "mlp.fc1") if (
-                        lora or mtlora.INTERMEDIATE_SPECIALIZATION) else None))
+                    None
+                    if subspaces_dict is None
+                    else (
+                        self.get_left_null_space(layer_idx, depth, "mlp.fc1")
+                        if (
+                            lora or mtlora.INTERMEDIATE_SPECIALIZATION)
+                        else None
+                    )
+                ))
         else:
             self.fc1 = CompatLinear(in_features, hidden_features)
         self.act = act_layer()
@@ -124,17 +132,25 @@ class Mlp(SubspaceModule):
                 trainable_scale_per_task=mtlora.TRAINABLE_SCALE_PER_TASK,
                 shared_mode=mtlora.SHARED_MODE,
                 space=(
-                    self.get_space(
-                        layer_idx,
-                        depth,
-                        "mlp.fc2") if (
-                        lora or mtlora.INTERMEDIATE_SPECIALIZATION) else None),
+                    None
+                    if subspaces_dict is None
+                    else (
+                        self.get_space(layer_idx, depth, "mlp.fc2")
+                        if (
+                            lora or mtlora.INTERMEDIATE_SPECIALIZATION)
+                        else None
+                    )
+                ),
                 left_null_space=(
-                    self.get_left_null_space(
-                        layer_idx,
-                        depth,
-                        "mlp.fc2") if (
-                        lora or mtlora.INTERMEDIATE_SPECIALIZATION) else None))
+                    None
+                    if subspaces_dict is None
+                    else (
+                        self.get_left_null_space(layer_idx, depth, "mlp.fc2")
+                        if (
+                            lora or mtlora.INTERMEDIATE_SPECIALIZATION)
+                        else None
+                    )
+                ))
         else:
             self.fc2 = CompatLinear(hidden_features, out_features)
         self.tasks = tasks
@@ -284,17 +300,25 @@ class WindowAttention(SubspaceModule):
                 trainable_scale_per_task=mtlora.TRAINABLE_SCALE_PER_TASK,
                 shared_mode=mtlora.SHARED_MODE,
                 space=(
-                    self.get_space(
-                        layer_idx,
-                        depth,
-                        "attn.proj") if (
-                        lora or mtlora.INTERMEDIATE_SPECIALIZATION) else None),
+                    None
+                    if subspaces_dict is None
+                    else (
+                        self.get_space(layer_idx, depth, "attn.proj")
+                        if (
+                            lora or mtlora.INTERMEDIATE_SPECIALIZATION)
+                        else None
+                    )
+                ),
                 left_null_space=(
-                    self.get_left_null_space(
-                        layer_idx,
-                        depth,
-                        "attn.proj") if (
-                        lora or mtlora.INTERMEDIATE_SPECIALIZATION) else None))
+                    None
+                    if subspaces_dict is None
+                    else (
+                        self.get_left_null_space(layer_idx, depth, "attn.proj")
+                        if (
+                            lora or mtlora.INTERMEDIATE_SPECIALIZATION)
+                        else None
+                    )
+                ))
         else:
             self.proj = CompatLinear(dim, dim)
 

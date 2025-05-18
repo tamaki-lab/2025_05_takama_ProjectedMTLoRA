@@ -448,7 +448,6 @@ def is_target_parameter(name: str) -> bool:
     パラメータ名が SVD 処理対象かを判定する。
     """
     target_patterns = [
-        'attn.qkv.weight',
         'attn.proj.weight',
         'mlp.fc1.weight',
         'mlp.fc2.weight',
