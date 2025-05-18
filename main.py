@@ -336,6 +336,9 @@ def train_one_epoch(
     loss_meter = AverageMeter()
     norm_meter = AverageMeter()
     scaler_meter = AverageMeter()
+    subsep_loss_meter = AverageMeter()
+    orth_loss_meter = AverageMeter()
+    base_loss_meter = AverageMeter()
 
     performance_meter = PerformanceMeter(config, config.DATA.DBNAME)
 
@@ -357,7 +360,19 @@ def train_one_epoch(
             samples, targets = mixup_fn(samples, targets)
         with torch.cuda.amp.autocast(enabled=config.AMP_ENABLE):
             outputs = model(samples)
-            loss, loss_dict = criterion(outputs, targets)
+            base_loss, loss_dict = criterion(outputs, targets)
+
+            add_extra_loss = config.MODEL.MTLORA.DS_ENABLED and config.MTL
+
+            if add_extra_loss:
+                # 　lossの計算
+                subsep_loss, orth_loss = 0, 0
+                subsep_loss = config.MODEL.MTLORA.DS_SUBSEP_THRESHOLD * subsep_loss
+                orth_loss = config.MODEL.MTLORA.DS_ORTH_THRESHOLD * orth_loss
+                loss = base_loss + subsep_loss + orth_loss
+            else:
+                subsep_loss = orth_loss = None
+                loss = base_loss
 
         is_second_order = hasattr(
             optimizer, 'is_second_order') and optimizer.is_second_order
@@ -372,10 +387,12 @@ def train_one_epoch(
 
         # torch.cuda.synchronize()
 
-        if not config.MTL:
-            loss_meter.update(loss.item(), targets.size(0))
-        else:
-            loss_meter.update(loss.item())
+        bs = targets.size(0) if not config.MTL else 1
+        base_loss_meter.update(base_loss.item(), bs)
+        loss_meter.update(loss.item(), bs)
+        if add_extra_loss:
+            subsep_loss_meter.update(subsep_loss, bs)
+            orth_loss_meter.update(orth_loss, bs)
 
         if grad_norm is not None:  # loss_scaler return None if not update
             norm_meter.update(grad_norm)
@@ -388,6 +405,8 @@ def train_one_epoch(
                 "train/batch_ndx": idx,
                 "train/train_loss": loss_meter.val,
                 "train/train_loss_avg": loss_meter.avg,
+                "train/base_loss": base_loss_meter.val,
+                "train/base_loss_avg": base_loss_meter.avg,
                 "train/learning_rate": optimizer.param_groups[0]["lr"],
                 "train/weight_decay": optimizer.param_groups[0]['weight_decay'],
                 "train/time": batch_time.val,
@@ -398,6 +417,13 @@ def train_one_epoch(
                 "train/loss_scale_avg": scaler_meter.avg,
                 "train/memory": torch.cuda.max_memory_allocated() / (1024.0 * 1024.0),
             }
+            if add_extra_loss:
+                metrics.update({
+                    "train/subsep_loss": subsep_loss_meter.val,
+                    "train/subsep_loss_avg": subsep_loss_meter.avg,
+                    "train/orth_loss": orth_loss_meter.val,
+                    "train/orth_loss_avg": orth_loss_meter.avg,
+                })
             if loss_dict is not None:
                 for task, task_loss in loss_dict.items():
                     metrics[f"train/tasks/{task}/loss"] = task_loss.item()
