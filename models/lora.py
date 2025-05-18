@@ -147,7 +147,8 @@ class LoRALinear(LoRALayer):
 
     def forward(self, x: torch.Tensor):
         # if weights are merged or rank is less or equal to zero (LoRA is disabled) - it's only a regular nn.Linear forward pass;
-        # otherwise in addition do the forward pass with LoRA weights and add it's output to the output from pretrained weights
+        # otherwise in addition do the forward pass with LoRA weights and add it's
+        # output to the output from pretrained weights
         pretrained = self.linear(x)
         if self.r == 0 or self.merged:
             return pretrained
@@ -172,6 +173,8 @@ class MTLoRALinear(LoRALayer):
         trainable_scale_shared=False,
         trainable_scale_per_task=False,
         shared_mode: str = 'matrix',
+        space=None,
+        left_null_space=None,
         **kwargs,
     ):
         assert shared_mode in ['matrix', 'matrixv2',
@@ -231,6 +234,12 @@ class MTLoRALinear(LoRALayer):
                     torch.FloatTensor([lora_shared_scale]))
             else:
                 self.lora_shared_scale = lora_shared_scale
+
+            if space is not None:
+                self.space = nn.Parameter(space, requires_grad=False)
+            if left_null_space is not None:
+                self.left_null_space = nn.Parameter(left_null_space, requires_grad=False)
+
             self.reset_parameters()
 
     def reset_parameters(self):
@@ -250,6 +259,9 @@ class MTLoRALinear(LoRALayer):
         """Merges the LoRA weights into the full-rank weights (W = W + delta_W)."""
         raise NotImplementedError
 
+    def proj(self, x, basis):
+        return x @ basis @ basis.T
+
     def forward(self, x: torch.Tensor, x_tasks: Dict[str, torch.Tensor] = None):
         # TODO: handle merging
         pretrained = self.linear(x)
@@ -259,11 +271,18 @@ class MTLoRALinear(LoRALayer):
         if self.shared_mode == 'matrix':
             lora = (x @ self.lora_shared_A.transpose(0, 1)
                     @ self.lora_shared_B.transpose(0, 1)) * self.lora_shared_scale
-            lora_tasks = {
-                task: pretrained + ((x if x_tasks is None else x_tasks[task]) @ self.lora_tasks_A[task].transpose(
-                    0, 1) @ self.lora_tasks_B[task].transpose(0, 1) * self.lora_task_scale[task])
-                for task in self.tasks
-            } if self.tasks is not None else None
+            if hasattr(self, "space"):
+                lora = self.proj(lora, self.space)
+            lora_tasks = None
+            if self.tasks is not None:
+                lora_tasks = {}
+                for task in self.tasks:
+                    x_task = x if x_tasks is None else x_tasks[task]
+                    delta = (x_task @ self.lora_tasks_A[task].transpose(0, 1) @
+                             self.lora_tasks_B[task].transpose(0, 1)) * self.lora_task_scale[task]
+                    if hasattr(self, "left_null_space"):
+                        delta = self.proj(delta, self.left_null_space)
+                    lora_tasks[task] = pretrained + delta
         elif self.shared_mode == 'matrixv2':
             lora = (x @ self.lora_shared_A.transpose(0, 1)
                     @ self.lora_shared_B.transpose(0, 1)) * self.lora_shared_scale
@@ -305,12 +324,42 @@ class MTLoRAQKV(LoRALayer):
             r = {'shared': r}
         super().__init__(r=r, lora_alpha=lora_shared_scale, lora_dropout=lora_dropout)
         self.tasks = tasks
-        self.q = MTLoRALinear(in_features, out_features, r=r, lora_shared_scale=lora_shared_scale, lora_task_scale=lora_task_scale, lora_dropout=lora_dropout,
-                              tasks=tasks, trainable_scale_shared=trainable_scale_shared, trainable_scale_per_task=trainable_scale_per_task, shared_mode=shared_mode, **kwargs)
-        self.k = MTLoRALinear(in_features, out_features, r=r, lora_shared_scale=lora_shared_scale, lora_task_scale=lora_task_scale, lora_dropout=lora_dropout,
-                              tasks=tasks, trainable_scale_shared=trainable_scale_shared, trainable_scale_per_task=trainable_scale_per_task, shared_mode=shared_mode, **kwargs)
-        self.v = MTLoRALinear(in_features, out_features, r=r, lora_shared_scale=lora_shared_scale, lora_task_scale=lora_task_scale, lora_dropout=lora_dropout,
-                              tasks=tasks, trainable_scale_shared=trainable_scale_shared, trainable_scale_per_task=trainable_scale_per_task, shared_mode=shared_mode, **kwargs)
+        self.q = MTLoRALinear(
+            in_features,
+            out_features,
+            r=r,
+            lora_shared_scale=lora_shared_scale,
+            lora_task_scale=lora_task_scale,
+            lora_dropout=lora_dropout,
+            tasks=tasks,
+            trainable_scale_shared=trainable_scale_shared,
+            trainable_scale_per_task=trainable_scale_per_task,
+            shared_mode=shared_mode,
+            **kwargs)
+        self.k = MTLoRALinear(
+            in_features,
+            out_features,
+            r=r,
+            lora_shared_scale=lora_shared_scale,
+            lora_task_scale=lora_task_scale,
+            lora_dropout=lora_dropout,
+            tasks=tasks,
+            trainable_scale_shared=trainable_scale_shared,
+            trainable_scale_per_task=trainable_scale_per_task,
+            shared_mode=shared_mode,
+            **kwargs)
+        self.v = MTLoRALinear(
+            in_features,
+            out_features,
+            r=r,
+            lora_shared_scale=lora_shared_scale,
+            lora_task_scale=lora_task_scale,
+            lora_dropout=lora_dropout,
+            tasks=tasks,
+            trainable_scale_shared=trainable_scale_shared,
+            trainable_scale_per_task=trainable_scale_per_task,
+            shared_mode=shared_mode,
+            **kwargs)
 
     def reset_parameters(self):
         self.q.reset_parameters()
@@ -321,8 +370,8 @@ class MTLoRAQKV(LoRALayer):
         raise NotImplementedError
 
     def forward(self, x: torch.Tensor, x_tasks: Dict[str, torch.Tensor] = None):
-        return (torch.cat([self.q(x, x_tasks)[0], self.k(x, x_tasks)[0], self.v(x, x_tasks)[0]], dim=-1),
-                {task: torch.cat([self.q(x, x_tasks)[1][task], self.k(x, x_tasks)[1][task], self.v(x, x_tasks)[1][task]], dim=-1) for task in self.tasks} if self.tasks is not None else None)
+        return (torch.cat([self.q(x, x_tasks)[0], self.k(x, x_tasks)[0], self.v(x, x_tasks)[0]], dim=                          - 1), {task: torch.cat([self.q(x, x_tasks)[1][task], self.k(x, x_tasks)[1][task], self.v(x, x_tasks)[1][task]], dim=
+                           - 1) for task in self.tasks} if self.tasks is not None else None)
 
 
 class LoRAQKVLinear(LoRALinear):
@@ -557,7 +606,8 @@ class LoRAQKVLinear(LoRALinear):
         # ⚬ self.lora_B.data: (256, 2)
 
         # if weights are merged or LoRA is disabled (r <= 0 or all `enable_lora` are False) - it's only a regular nn.Linear forward pass;
-        # otherwise in addition do the forward pass with LoRA weights and add it's output to the output from pretrained weights
+        # otherwise in addition do the forward pass with LoRA weights and add it's
+        # output to the output from pretrained weights
         pretrained = self.linear(x)
         if self.r == 0 or not any(self.enable_lora) or self.merged:
             return pretrained
@@ -577,7 +627,13 @@ class LoRAQKVLinear(LoRALinear):
         return pretrained + lora
 
 
-def mark_only_lora_as_trainable(model: nn.Module, bias: str = "none", freeze_patch_embed: bool = False, freeze_norm: bool = False, free_relative_bias: bool = False, freeze_downsample_reduction=False) -> None:
+def mark_only_lora_as_trainable(
+        model: nn.Module,
+        bias: str = "none",
+        freeze_patch_embed: bool = False,
+        freeze_norm: bool = False,
+        free_relative_bias: bool = False,
+        freeze_downsample_reduction=False) -> None:
     """Freeze all modules except LoRA's and depending on 'bias' value unfreezes bias weights.
 
     Args:
@@ -603,7 +659,8 @@ def mark_only_lora_as_trainable(model: nn.Module, bias: str = "none", freeze_pat
         key): return not free_relative_bias and "relative_position_bias_table" in key
 
     def all_filters(key):
-        return lora_filter(key) or patch_embed_filter(key) or norm_filter(key) or downsample_reduction_filter(key) or relative_position_bias_filter(key)
+        return lora_filter(key) or patch_embed_filter(key) or norm_filter(
+            key) or downsample_reduction_filter(key) or relative_position_bias_filter(key)
 
     print(f"LoRA bias mode: {bias}")
     print(f"LoRA Freeze patch_embed: {freeze_patch_embed}")

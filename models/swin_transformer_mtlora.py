@@ -27,10 +27,31 @@ try:
     sys.path.append(kernel_path)
     from kernels.window_process.window_process import WindowProcess, WindowProcessReverse
 
-except:
+except BaseException:
     WindowProcess = None
     WindowProcessReverse = None
     print("[Warning] Fused window process have not been installed. Please refer to get_started.md for installation.")
+
+
+class SubspaceModule(nn.Module):
+    def __init__(self, *args, subspaces_dict=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        # 全サブクラス共通で持たせる辞書
+        self.subspaces_dict = subspaces_dict or {}
+
+    def get_space(self, layer_index, block_index, param_name):
+        key = f"layers.{layer_index}.blocks.{block_index}.{param_name}.weight"
+        try:
+            return self.subspaces_dict[key]["space"]
+        except KeyError:
+            raise KeyError(f"No space for '{key}'")
+
+    def get_left_null_space(self, layer_index, block_index, param_name):
+        key = f"layers.{layer_index}.blocks.{block_index}.{param_name}.weight"
+        try:
+            return self.subspaces_dict[key]["left_null_space"]
+        except KeyError:
+            raise KeyError(f"No left_null_space for '{key}'")
 
 
 class CompatLinear(nn.Linear):
@@ -41,25 +62,79 @@ class CompatLinear(nn.Linear):
         return super().forward(input), None
 
 
-class Mlp(nn.Module):
-    def __init__(self, in_features, hidden_features=None, out_features=None, act_layer=nn.GELU, drop=0., lora=False, tasks=None, mtlora=None, layer_idx=0):
-        super().__init__()
+class Mlp(SubspaceModule):
+    def __init__(
+            self,
+            in_features,
+            hidden_features=None,
+            out_features=None,
+            act_layer=nn.GELU,
+            drop=0.,
+            lora=False,
+            tasks=None,
+            mtlora=None,
+            subspaces_dict=None,
+            layer_idx=0,
+            depth=0):
+        super().__init__(subspaces_dict=subspaces_dict)
         out_features = out_features or in_features
         hidden_features = hidden_features or in_features
 
         if mtlora.FC1_ENABLED:
-            self.fc1 = MTLoRALinear(in_features, hidden_features, r=mtlora.R_PER_TASK_LIST[layer_idx],
-                                    lora_shared_scale=mtlora.SHARED_SCALE[layer_idx], lora_task_scale=mtlora.SCALE_PER_TASK_LIST[layer_idx], lora_dropout=mtlora.DROPOUT[layer_idx], tasks=(
-                                        tasks if (lora or mtlora.INTERMEDIATE_SPECIALIZATION) else None),
-                                    trainable_scale_shared=mtlora.TRAINABLE_SCALE_SHARED, trainable_scale_per_task=mtlora.TRAINABLE_SCALE_PER_TASK, shared_mode=mtlora.SHARED_MODE)
+            self.fc1 = MTLoRALinear(
+                in_features,
+                hidden_features,
+                r=mtlora.R_PER_TASK_LIST[layer_idx],
+                lora_shared_scale=mtlora.SHARED_SCALE[layer_idx],
+                lora_task_scale=mtlora.SCALE_PER_TASK_LIST[layer_idx],
+                lora_dropout=mtlora.DROPOUT[layer_idx],
+                tasks=(
+                    tasks if (
+                        lora or mtlora.INTERMEDIATE_SPECIALIZATION) else None),
+                trainable_scale_shared=mtlora.TRAINABLE_SCALE_SHARED,
+                trainable_scale_per_task=mtlora.TRAINABLE_SCALE_PER_TASK,
+                shared_mode=mtlora.SHARED_MODE,
+                space=(
+                    self.get_space(
+                        layer_idx,
+                        depth,
+                        "mlp.fc1") if (
+                        lora or mtlora.INTERMEDIATE_SPECIALIZATION) else None),
+                left_null_space=(
+                    self.get_left_null_space(
+                        layer_idx,
+                        depth,
+                        "mlp.fc1") if (
+                        lora or mtlora.INTERMEDIATE_SPECIALIZATION) else None))
         else:
             self.fc1 = CompatLinear(in_features, hidden_features)
         self.act = act_layer()
         if mtlora.FC2_ENABLED:
-            self.fc2 = MTLoRALinear(hidden_features, out_features, r=mtlora.R_PER_TASK_LIST[layer_idx],
-                                    lora_shared_scale=mtlora.SHARED_SCALE[layer_idx], lora_task_scale=mtlora.SCALE_PER_TASK_LIST[layer_idx], lora_dropout=mtlora.DROPOUT[layer_idx], tasks=(
-                                        tasks if (lora or mtlora.INTERMEDIATE_SPECIALIZATION) else None),
-                                    trainable_scale_shared=mtlora.TRAINABLE_SCALE_SHARED, trainable_scale_per_task=mtlora.TRAINABLE_SCALE_PER_TASK, shared_mode=mtlora.SHARED_MODE)
+            self.fc2 = MTLoRALinear(
+                hidden_features,
+                out_features,
+                r=mtlora.R_PER_TASK_LIST[layer_idx],
+                lora_shared_scale=mtlora.SHARED_SCALE[layer_idx],
+                lora_task_scale=mtlora.SCALE_PER_TASK_LIST[layer_idx],
+                lora_dropout=mtlora.DROPOUT[layer_idx],
+                tasks=(
+                    tasks if (
+                        lora or mtlora.INTERMEDIATE_SPECIALIZATION) else None),
+                trainable_scale_shared=mtlora.TRAINABLE_SCALE_SHARED,
+                trainable_scale_per_task=mtlora.TRAINABLE_SCALE_PER_TASK,
+                shared_mode=mtlora.SHARED_MODE,
+                space=(
+                    self.get_space(
+                        layer_idx,
+                        depth,
+                        "mlp.fc2") if (
+                        lora or mtlora.INTERMEDIATE_SPECIALIZATION) else None),
+                left_null_space=(
+                    self.get_left_null_space(
+                        layer_idx,
+                        depth,
+                        "mlp.fc2") if (
+                        lora or mtlora.INTERMEDIATE_SPECIALIZATION) else None))
         else:
             self.fc2 = CompatLinear(hidden_features, out_features)
         self.tasks = tasks
@@ -116,7 +191,7 @@ def window_reverse(windows, window_size, H, W):
     return x
 
 
-class WindowAttention(nn.Module):
+class WindowAttention(SubspaceModule):
     r""" Window based multi-head self attention (W-MSA) module with relative position bias.
     It supports both of shifted and non-shifted window.
 
@@ -130,9 +205,23 @@ class WindowAttention(nn.Module):
         proj_drop (float, optional): Dropout ratio of output. Default: 0.0
     """
 
-    def __init__(self, dim, window_size, num_heads, qkv_bias=True, qk_scale=None, attn_drop=0., proj_drop=0., lora=False, tasks=None, mtlora=None, layer_idx=0):
+    def __init__(
+            self,
+            dim,
+            window_size,
+            num_heads,
+            qkv_bias=True,
+            qk_scale=None,
+            attn_drop=0.,
+            proj_drop=0.,
+            lora=False,
+            tasks=None,
+            mtlora=None,
+            subspaces_dict=None,
+            layer_idx=0,
+            depth=0):
 
-        super().__init__()
+        super().__init__(subspaces_dict=subspaces_dict)
         self.dim = dim
         self.window_size = window_size  # Wh, Ww
         self.num_heads = num_heads
@@ -162,18 +251,50 @@ class WindowAttention(nn.Module):
                              relative_position_index)
 
         if mtlora.QKV_ENABLED:
-            self.qkv = MTLoRALinear(dim, dim * 3, r=mtlora.R_PER_TASK_LIST[layer_idx],
-                                    lora_shared_scale=mtlora.SHARED_SCALE[layer_idx], lora_task_scale=mtlora.SCALE_PER_TASK_LIST[layer_idx], lora_dropout=mtlora.DROPOUT[layer_idx], tasks=None, bias=qkv_bias,
-                                    trainable_scale_shared=mtlora.TRAINABLE_SCALE_SHARED, trainable_scale_per_task=mtlora.TRAINABLE_SCALE_PER_TASK, shared_mode=mtlora.SHARED_MODE)
+            self.qkv = MTLoRALinear(
+                dim,
+                dim * 3,
+                r=mtlora.R_PER_TASK_LIST[layer_idx],
+                lora_shared_scale=mtlora.SHARED_SCALE[layer_idx],
+                lora_task_scale=mtlora.SCALE_PER_TASK_LIST[layer_idx],
+                lora_dropout=mtlora.DROPOUT[layer_idx],
+                tasks=None,
+                bias=qkv_bias,
+                trainable_scale_shared=mtlora.TRAINABLE_SCALE_SHARED,
+                trainable_scale_per_task=mtlora.TRAINABLE_SCALE_PER_TASK,
+                shared_mode=mtlora.SHARED_MODE,
+                space=None,
+                left_null_space=None)
         else:
             self.qkv = CompatLinear(dim, dim * 3, bias=qkv_bias)
         self.attn_drop = nn.Dropout(attn_drop)
 
         if mtlora.PROJ_ENABLED:
-            self.proj = MTLoRALinear(dim, dim, r=mtlora.R_PER_TASK_LIST[layer_idx],
-                                     lora_shared_scale=mtlora.SHARED_SCALE[layer_idx], lora_task_scale=mtlora.SCALE_PER_TASK_LIST[layer_idx], lora_dropout=mtlora.DROPOUT[layer_idx], tasks=(
-                tasks if (lora or mtlora.INTERMEDIATE_SPECIALIZATION) else None),
-                trainable_scale_shared=mtlora.TRAINABLE_SCALE_SHARED, trainable_scale_per_task=mtlora.TRAINABLE_SCALE_PER_TASK, shared_mode=mtlora.SHARED_MODE)
+            self.proj = MTLoRALinear(
+                dim,
+                dim,
+                r=mtlora.R_PER_TASK_LIST[layer_idx],
+                lora_shared_scale=mtlora.SHARED_SCALE[layer_idx],
+                lora_task_scale=mtlora.SCALE_PER_TASK_LIST[layer_idx],
+                lora_dropout=mtlora.DROPOUT[layer_idx],
+                tasks=(
+                    tasks if (
+                        lora or mtlora.INTERMEDIATE_SPECIALIZATION) else None),
+                trainable_scale_shared=mtlora.TRAINABLE_SCALE_SHARED,
+                trainable_scale_per_task=mtlora.TRAINABLE_SCALE_PER_TASK,
+                shared_mode=mtlora.SHARED_MODE,
+                space=(
+                    self.get_space(
+                        layer_idx,
+                        depth,
+                        "attn.proj") if (
+                        lora or mtlora.INTERMEDIATE_SPECIALIZATION) else None),
+                left_null_space=(
+                    self.get_left_null_space(
+                        layer_idx,
+                        depth,
+                        "attn.proj") if (
+                        lora or mtlora.INTERMEDIATE_SPECIALIZATION) else None))
         else:
             self.proj = CompatLinear(dim, dim)
 
@@ -191,8 +312,8 @@ class WindowAttention(nn.Module):
         """
         B_, N, C = x.shape
         qkv, _ = self.qkv(x)
-        qkv = qkv.reshape(B_, N, 3, self.num_heads, C //
-                          self.num_heads).permute(2, 0, 3, 1, 4)
+        qkv = qkv.reshape(B_, N, 3, self.num_heads, C
+                          // self.num_heads).permute(2, 0, 3, 1, 4)
         # make torchscript happy (cannot use tensor as tuple)
         q, k, v = qkv[0], qkv[1], qkv[2]
 
@@ -263,10 +384,28 @@ class SwinTransformerBlock(nn.Module):
         fused_window_process (bool, optional): If True, use one kernel to fused window shift & window partition for acceleration, similar for the reversed part. Default: False
     """
 
-    def __init__(self, dim, input_resolution, num_heads, window_size=7, shift_size=0,
-                 mlp_ratio=4., qkv_bias=True, qk_scale=None, drop=0., attn_drop=0., drop_path=0.,
-                 act_layer=nn.GELU, norm_layer=nn.LayerNorm,
-                 fused_window_process=False, lora=False, tasks=None, mtlora=None, layer_idx=0):
+    def __init__(
+            self,
+            dim,
+            input_resolution,
+            num_heads,
+            window_size=7,
+            shift_size=0,
+            mlp_ratio=4.,
+            qkv_bias=True,
+            qk_scale=None,
+            drop=0.,
+            attn_drop=0.,
+            drop_path=0.,
+            act_layer=nn.GELU,
+            norm_layer=nn.LayerNorm,
+            fused_window_process=False,
+            lora=False,
+            tasks=None,
+            mtlora=None,
+            subspaces_dict=None,
+            layer_idx=0,
+            depth=0):
         super().__init__()
         self.dim = dim
         self.input_resolution = input_resolution
@@ -284,15 +423,36 @@ class SwinTransformerBlock(nn.Module):
 
         self.norm1 = norm_layer(dim)
         self.attn = WindowAttention(
-            dim, window_size=to_2tuple(self.window_size), num_heads=num_heads,
-            qkv_bias=qkv_bias, qk_scale=qk_scale, attn_drop=attn_drop, proj_drop=drop, lora=lora, tasks=tasks, mtlora=mtlora, layer_idx=layer_idx)
+            dim,
+            window_size=to_2tuple(
+                self.window_size),
+            num_heads=num_heads,
+            qkv_bias=qkv_bias,
+            qk_scale=qk_scale,
+            attn_drop=attn_drop,
+            proj_drop=drop,
+            lora=lora,
+            tasks=tasks,
+            mtlora=mtlora,
+            subspaces_dict=subspaces_dict,
+            layer_idx=layer_idx,
+            depth=depth)
 
         self.drop_path = DropPath(
             drop_path) if drop_path > 0. else nn.Identity()
         self.norm2 = norm_layer(dim)
         mlp_hidden_dim = int(dim * mlp_ratio)
-        self.mlp = Mlp(in_features=dim, hidden_features=mlp_hidden_dim,
-                       act_layer=act_layer, drop=drop, lora=lora, tasks=tasks, mtlora=mtlora, layer_idx=layer_idx)
+        self.mlp = Mlp(
+            in_features=dim,
+            hidden_features=mlp_hidden_dim,
+            act_layer=act_layer,
+            drop=drop,
+            lora=lora,
+            tasks=tasks,
+            mtlora=mtlora,
+            subspaces_dict=subspaces_dict,
+            layer_idx=layer_idx,
+            depth=depth)
 
         if self.shift_size > 0:
             # calculate attention mask for SW-MSA
@@ -392,8 +552,8 @@ class SwinTransformerBlock(nn.Module):
         x = shortcut + self.drop_path(x)
 
         # FFN
-        mlp_result, mlp_lora_tasks = self.mlp(
-            self.norm2(x), {task: self.norm2(attn_windows_lora_tasks[task]) for task in self.tasks} if attn_windows_lora_tasks is not None else None)
+        mlp_result, mlp_lora_tasks = self.mlp(self.norm2(x), {task: self.norm2(
+            attn_windows_lora_tasks[task]) for task in self.tasks} if attn_windows_lora_tasks is not None else None)
 
         if mlp_lora_tasks is None:
             return x + self.drop_path(mlp_result), None
@@ -440,9 +600,18 @@ class PatchMerging(nn.Module):
         self.input_resolution = input_resolution
         self.dim = dim
         if mtlora.DOWNSAMPLER_ENABLED:
-            self.reduction = MTLoRALinear(4 * dim, 2 * dim, r=mtlora.R_PER_TASK_LIST[layer_idx],
-                                          lora_shared_scale=mtlora.SHARED_SCALE[layer_idx], lora_task_scale=mtlora.SCALE_PER_TASK_LIST[layer_idx], lora_dropout=mtlora.DROPOUT[layer_idx], tasks=None, bias=False,
-                                          trainable_scale_shared=mtlora.TRAINABLE_SCALE_SHARED, trainable_scale_per_task=mtlora.TRAINABLE_SCALE_PER_TASK, shared_mode=mtlora.SHARED_MODE)
+            self.reduction = MTLoRALinear(
+                4 * dim,
+                2 * dim,
+                r=mtlora.R_PER_TASK_LIST[layer_idx],
+                lora_shared_scale=mtlora.SHARED_SCALE[layer_idx],
+                lora_task_scale=mtlora.SCALE_PER_TASK_LIST[layer_idx],
+                lora_dropout=mtlora.DROPOUT[layer_idx],
+                tasks=None,
+                bias=False,
+                trainable_scale_shared=mtlora.TRAINABLE_SCALE_SHARED,
+                trainable_scale_per_task=mtlora.TRAINABLE_SCALE_PER_TASK,
+                shared_mode=mtlora.SHARED_MODE)
         else:
             self.reduction = CompatLinear(4 * dim, 2 * dim, bias=False)
 
@@ -505,7 +674,7 @@ class BasicLayer(nn.Module):
     def __init__(self, dim, input_resolution, depth, num_heads, window_size,
                  mlp_ratio=4., qkv_bias=True, qk_scale=None, drop=0., attn_drop=0.,
                  drop_path=0., norm_layer=nn.LayerNorm, downsample=None, use_checkpoint=False,
-                 fused_window_process=False, tasks=None, mtlora=None, layer_idx=0):
+                 fused_window_process=False, tasks=None, mtlora=None, subspaces_dict=None, layer_idx=0):
 
         super().__init__()
         self.dim = dim
@@ -530,7 +699,10 @@ class BasicLayer(nn.Module):
                                  lora=(i == depth - 1),
                                  tasks=tasks,
                                  mtlora=mtlora,
-                                 layer_idx=layer_idx)
+                                 subspaces_dict=subspaces_dict,
+                                 layer_idx=layer_idx,
+                                 depth=i,
+                                 )
             for i in range(depth)])
 
         # patch merging layer
@@ -577,8 +749,8 @@ class PatchEmbed(nn.Module):
         super().__init__()
         img_size = to_2tuple(img_size)
         patch_size = to_2tuple(patch_size)
-        patches_resolution = [img_size[0] //
-                              patch_size[0], img_size[1] // patch_size[1]]
+        patches_resolution = [img_size[0]
+                              // patch_size[0], img_size[1] // patch_size[1]]
         self.img_size = img_size
         self.patch_size = patch_size
         self.patches_resolution = patches_resolution
@@ -646,7 +818,7 @@ class SwinTransformerMTLoRA(nn.Module):
                  drop_rate=0., attn_drop_rate=0., drop_path_rate=0.1,
                  norm_layer=nn.LayerNorm, ape=False, patch_norm=True,
                  use_checkpoint=False, fused_window_process=False,
-                 basic_layer=BasicLayer, tasks=None, mtlora=None, ** kwargs):
+                 basic_layer=BasicLayer, tasks=None, mtlora=None, subspaces_dict=None, ** kwargs):
         super().__init__()
         self.num_classes = num_classes
         self.num_layers = len(depths)
@@ -705,6 +877,7 @@ class SwinTransformerMTLoRA(nn.Module):
                                 fused_window_process=fused_window_process,
                                 tasks=tasks,
                                 mtlora=self.mtlora,
+                                subspaces_dict=subspaces_dict,
                                 layer_idx=i_layer)
             self.layers.append(layer)
 

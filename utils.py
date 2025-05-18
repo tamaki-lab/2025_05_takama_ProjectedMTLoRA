@@ -448,6 +448,7 @@ def is_target_parameter(name: str) -> bool:
     パラメータ名が SVD 処理対象かを判定する。
     """
     target_patterns = [
+        'attn.qkv.weight',
         'attn.proj.weight',
         'mlp.fc1.weight',
         'mlp.fc2.weight',
@@ -468,7 +469,7 @@ def compute_model_svd_subspaces(weight: torch.Tensor, threshold: float) -> dict:
     else:
         u_space = torch.empty((weight.shape[0], 0), dtype=u.dtype, device=u.device)
         u_null_space = torch.empty((0, weight.shape[0]), dtype=u.dtype, device=u.device)
-    return {"U_space": u_space, "U_null_space": u_null_space}
+    return {"space": u_space, "left_null_space": u_null_space}
 
 
 def make_subspaces_dict(config):
@@ -486,14 +487,13 @@ def make_subspaces_dict(config):
 
     subspaces_dict = {}
     for name, param in model_state.items():
-        if "qkv.weight" in name and param.data.dim() == 2:
-            w_q, w_k, w_v = torch.chunk(param.data, 3, dim=0)
-            for suffix, w in zip(["query", "key", "value"], [w_q, w_k, w_v]):
-                # example: "layer1.attn.qkv.weight" → "layer1.attn.query.weight"
-                new_name = name.replace("qkv", suffix)
-                subspaces_dict[new_name] = compute_model_svd_subspaces(w, config.MODEL.MTLORA.SC_THRESHOLD)
-
-        elif is_target_parameter(name) and param.data.dim() == 2:
+        # if "qkv.weight" in name and param.data.dim() == 2:
+        #     w_q, w_k, w_v = torch.chunk(param.data, 3, dim=0)
+        #     for suffix, w in zip(["query", "key", "value"], [w_q, w_k, w_v]):
+        #         # example: "layer1.attn.qkv.weight" → "layer1.attn.query.weight"
+        #         new_name = name.replace("qkv", suffix)
+        #         subspaces_dict[new_name] = compute_model_svd_subspaces(w, config.MODEL.MTLORA.SC_THRESHOLD)
+        if is_target_parameter(name) and param.data.dim() == 2:
             subspaces_dict[name] = compute_model_svd_subspaces(param.data, config.MODEL.MTLORA.SC_THRESHOLD)
 
     return subspaces_dict

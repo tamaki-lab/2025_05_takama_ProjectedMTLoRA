@@ -19,7 +19,7 @@ from .swin_transformer import SwinTransformer
 from .swin_mtl import MultiTaskSwin
 
 
-def build_model(config, is_pretrain=False):
+def build_model(config, is_pretrain=False, subspaces_dict=None):
     model_type = config.MODEL.TYPE
 
     # accelerate layernorm
@@ -55,7 +55,9 @@ def build_model(config, is_pretrain=False):
                                           use_checkpoint=config.TRAIN.USE_CHECKPOINT,
                                           fused_window_process=config.FUSED_WINDOW_PROCESS,
                                           tasks=config.TASKS,
-                                          mtlora=config.MODEL.MTLORA)
+                                          mtlora=config.MODEL.MTLORA,
+                                          subspaces_dict=subspaces_dict
+                                          )
         else:
             model = SwinTransformer(img_size=config.DATA.IMG_SIZE,
                                     patch_size=config.MODEL.SWIN.PATCH_SIZE,
