@@ -35,7 +35,7 @@ from data import build_loader
 from lr_scheduler import build_scheduler
 from optimizer import build_optimizer
 from logger import create_logger
-from utils import load_checkpoint, load_pretrained, save_checkpoint, NativeScalerWithGradNormCount, auto_resume_helper, make_subspaces_dict
+from utils import load_checkpoint, load_pretrained, save_checkpoint, NativeScalerWithGradNormCount, auto_resume_helper, make_subspaces_dict, compute_subspace_losses
 
 from mtl_loss_schemes import MultiTaskLoss, get_loss
 from evaluation.evaluate_utils import PerformanceMeter, get_output
@@ -365,11 +365,10 @@ def train_one_epoch(
             add_extra_loss = config.MODEL.MTLORA.DS_ENABLED and config.MTL
 
             if add_extra_loss:
-                # 　lossの計算
-                subsep_loss, orth_loss = 0, 0
+                subsep_loss, orth_loss = compute_subspace_losses(model, config)
                 subsep_loss = config.MODEL.MTLORA.DS_SUBSEP_THRESHOLD * subsep_loss
                 orth_loss = config.MODEL.MTLORA.DS_ORTH_THRESHOLD * orth_loss
-                loss = base_loss + subsep_loss + orth_loss
+                loss = base_loss - subsep_loss + orth_loss
             else:
                 subsep_loss = orth_loss = None
                 loss = base_loss

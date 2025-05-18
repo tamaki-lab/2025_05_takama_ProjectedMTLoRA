@@ -19,6 +19,8 @@ import torch
 import torch.distributed as dist
 from torch import inf
 import errno
+import re
+from collections import defaultdict
 
 from PIL import Image
 import numpy as np
@@ -496,3 +498,57 @@ def make_subspaces_dict(config):
             subspaces_dict[name] = compute_model_svd_subspaces(param.data, config.MODEL.MTLORA.SC_THRESHOLD)
 
     return subspaces_dict
+
+
+def measure_subspace_separation(subspace_basis_matrix: torch.Tensor) -> tuple:
+    subspace_basis_matrix_T = subspace_basis_matrix.transpose(1, 2)  # [N, out_dim, in_dim]
+    orth_operator = torch.matmul(subspace_basis_matrix_T, subspace_basis_matrix)
+    I_operator = torch.eye(
+        subspace_basis_matrix.size(2),
+        device=subspace_basis_matrix.device
+    ).expand(subspace_basis_matrix.size(0), -1, -1)
+    difference_value = orth_operator - I_operator
+    orth_cost = torch.sum(torch.relu(torch.norm(difference_value, p=1, dim=[1, 2]) - 0))
+
+    projection_operator = torch.matmul(subspace_basis_matrix, subspace_basis_matrix_T)
+    projection_operator_1 = projection_operator.unsqueeze(1)  # [N, 1, in_dim, in_dim]
+    projection_operator_2 = projection_operator.unsqueeze(0)  # [1, N, in_dim, in_dim]
+    pairwise_distance = torch.norm(
+        projection_operator_1 - projection_operator_2 + 1e-10,
+        p='fro', dim=[2, 3]
+    )
+    subspace_sep_value = 0.5 * torch.norm(pairwise_distance, p=1, dim=[0, 1]) / torch.sqrt(torch.tensor(2.0))
+
+    return subspace_sep_value, orth_cost
+
+
+def compute_subspace_losses(model, config):
+
+    lora_weights = {name: param for name, param in model.named_parameters(
+    ) if 'lora_tasks_B' in name}
+
+    head_regex = re.compile(r'\.lora_tasks_B')
+
+    groups = defaultdict(list)
+
+    for name, tensor in lora_weights.items():
+        base_name = head_regex.split(name)[0]
+        groups[base_name].append(tensor)
+
+    device = next(model.parameters()).device
+    total_subspace_sep = torch.zeros((), device=device)
+    total_orth_cost = torch.zeros((), device=device)
+
+    for base_name, tensors in groups.items():
+        try:
+            lora_list = torch.stack(groups[base_name][:len(config.TASKS)])
+            subspace_sep_value, orth_cost = measure_subspace_separation(lora_list)
+            total_subspace_sep += subspace_sep_value
+            total_orth_cost += orth_cost
+        except RuntimeError as e:
+            raise ValueError(
+                f"LoRA tensors under key '{base_name}' have inconsistent shapes:"
+                f" {[t.shape for t in tensors]}"
+            ) from e
+
+    return total_subspace_sep, total_orth_cost
