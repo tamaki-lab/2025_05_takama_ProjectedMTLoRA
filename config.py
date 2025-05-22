@@ -330,7 +330,7 @@ _C.MODEL.MTLORA.SC_THRESHOLD = 0.95
 # tasks LoRAs separation
 _C.MODEL.MTLORA.DS_ENABLED = False
 _C.MODEL.MTLORA.DS_SUBSEP_THRESHOLD = 1e-7
-_C.MODEL.MTLORA.DS_ORTH_THRESHOLD = 1
+_C.MODEL.MTLORA.DS_ORTH_THRESHOLD = 1.0
 
 
 def _update_config_from_file(config, cfg_file):
