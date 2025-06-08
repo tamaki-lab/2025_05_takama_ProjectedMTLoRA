@@ -178,7 +178,7 @@ class MTLoRALinear(LoRALayer):
         **kwargs,
     ):
         assert shared_mode in ['matrix', 'matrixv2',
-                               'add', 'addition', 'lora_only']
+                               'add', 'addition', 'unified', 'lora_only']
         if shared_mode == 'add':
             shared_mode = 'addition'
         if shared_mode == 'lora_only':
@@ -227,6 +227,13 @@ class MTLoRALinear(LoRALayer):
                     self.linear.weight.new_zeros((r['shared'], in_features)))
                 self.lora_shared_B = nn.Parameter(
                     self.linear.weight.new_zeros((out_features, r['shared'])))
+            elif self.shared_mode == 'unified':
+                self.lora_shared_A = nn.Parameter(
+                    self.linear.weight.new_zeros((r['shared'], in_features)))
+                self.lora_shared_B = nn.Parameter(
+                    self.linear.weight.new_zeros((out_features, r['shared'])))
+                if has_tasks:
+                    self.lora_norm = nn.LayerNorm(out_features)
             else:
                 raise NotImplementedError
             if trainable_scale_shared:
@@ -299,6 +306,24 @@ class MTLoRALinear(LoRALayer):
             } if self.tasks is not None else None
             lora = self.lora_norm(torch.sum(torch.stack(
                 list(lora_tasks.values()), dim=0), dim=0))
+        elif self.shared_mode == 'unified':
+            lora = (x @ self.lora_shared_A.transpose(0, 1)
+                    @ self.lora_shared_B.transpose(0, 1)) * self.lora_shared_scale
+            if hasattr(self, "space"):
+                lora = self.proj(lora, self.space)
+            lora_tasks = None
+            if self.tasks is not None:
+                lora_tasks = {}
+                for task in self.tasks:
+                    x_task = x if x_tasks is None else x_tasks[task]
+                    delta = (x_task @ self.lora_tasks_A[task].transpose(0, 1) @
+                             self.lora_tasks_B[task].transpose(0, 1)) * self.lora_task_scale[task]
+                    if hasattr(self, "left_null_space"):
+                        delta = self.proj(delta, self.left_null_space)
+                    lora_tasks[task] = delta
+            lora = lora + self.lora_norm(torch.sum(torch.stack(
+                list(lora_tasks.values()), dim=0), dim=0))
+            lora_tasks = None
 
         return pretrained + lora, lora_tasks
 
