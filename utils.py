@@ -522,13 +522,131 @@ def measure_subspace_separation(subspace_basis_matrix: torch.Tensor) -> tuple:
     return subspace_sep_value, orth_cost
 
 
-def compute_subspace_losses(model, config):
+def measure_weighted_subspace_separation(lora_list: torch.Tensor, weight_func: str = 'mean') -> torch.Tensor:
+    """
+    バッチ処理されたLoRA行列間のペアワイズ加重コーダル距離を計算する。
 
-    lora_weights = {name: param for name, param in model.named_parameters(
-    ) if 'lora_tasks_B' in name}
+    Args:
+        lora_list (torch.Tensor): 形状が [N, n, k] のLoRA行列のスタック。
+                                  Nはタスク数、nは入力次元、kはLoRAランク。
+        weight_func (str): 重みの計算方法 ('mean' or 'product')。
 
+    Returns:
+        torch.Tensor: バッチ全体の加重コーダル距離から計算された単一の損失値。
+    """
+    num_tasks = lora_list.shape[0]
+    if num_tasks < 2:
+        return torch.tensor(0.0, device=lora_list.device)
+
+    total_weighted_distance = torch.tensor(0.0, device=lora_list.device)
+
+    # すべてのユニークなペア (i, j) where i < j についてループ
+    for i in range(num_tasks):
+        for j in range(i + 1, num_tasks):
+            A = lora_list[i].float()
+            B = lora_list[j].float()
+
+            # kはLoRAランク (部分空間の次元)
+            k = A.shape[1]
+
+            # --- 1. 正規直交基底の計算 (SVD経由) ---
+            # full_matrices=Falseの方が効率的
+            U_A, _, _ = torch.linalg.svd(A, full_matrices=False)
+            Q_A = U_A
+
+            U_B, _, _ = torch.linalg.svd(B, full_matrices=False)
+            Q_B = U_B
+
+            # --- 2. 主角度と主ベクトルの計算 ---
+            C = Q_A.T @ Q_B
+            U_c, s_c, V_c_T = torch.linalg.svd(C.float())
+            V_c = V_c_T.T
+
+            # 特異値 s_c は主角度の余弦 cos(theta_i)
+            cos_thetas = torch.clamp(s_c, -1.0, 1.0)
+            thetas_rad = torch.acos(cos_thetas)
+            sin2_thetas = torch.sin(thetas_rad)**2
+
+            # 主ベクトル p_i, q_i
+            p = Q_A @ U_c
+            q = Q_B @ V_c
+
+            # --- 3. 重要度スコアと重みの計算 ---
+            s_A = torch.zeros(k, device=A.device)
+            s_B = torch.zeros(k, device=A.device)
+            for l in range(k):
+                s_A[l] = torch.linalg.norm(A.T @ p[:, l])**2
+                s_B[l] = torch.linalg.norm(B.T @ q[:, l])**2
+
+            if weight_func == 'mean':
+                weights = (s_A + s_B) / 2.0
+            elif weight_func == 'product':
+                weights = torch.sqrt(s_A * s_B)
+            else:
+                raise ValueError("weight_funcは 'mean' または 'product' である必要があります。")
+
+            # --- 4. 加重コーダル距離の計算 ---
+            numerator = torch.sum(weights * sin2_thetas)
+            denominator = torch.sum(weights)
+
+            # ゼロ除算を避ける
+            if denominator > 1e-8:
+                d_wk_squared = numerator / denominator
+                d_wk = torch.sqrt(d_wk_squared)
+                total_weighted_distance += d_wk
+            # 分母が0の場合、重みが全て0を意味し、寄与は0とする
+
+    # 元の関数の出力形式に合わせて、ペアの総数で正規化することも可能
+    # ここでは単純に総和を返す
+    num_pairs = num_tasks * (num_tasks - 1) / 2
+
+    # 距離の平均を返す
+    return total_weighted_distance / num_pairs
+
+
+# def compute_subspace_losses(model, config):
+
+#     lora_weights = {name: param for name, param in model.named_parameters(
+#     ) if 'lora_tasks_B' in name}
+
+#     head_regex = re.compile(r'\.lora_tasks_B')
+
+#     groups = defaultdict(list)
+
+#     for name, tensor in lora_weights.items():
+#         base_name = head_regex.split(name)[0]
+#         groups[base_name].append(tensor)
+
+#     device = next(model.parameters()).device
+#     total_subspace_sep = torch.zeros((), device=device)
+#     total_orth_cost = torch.zeros((), device=device)
+
+#     for base_name, tensors in groups.items():
+#         try:
+#             lora_list = torch.stack(groups[base_name][:len(config.TASKS)])
+#             subspace_sep_value, orth_cost = measure_subspace_separation(lora_list)
+#             total_subspace_sep += subspace_sep_value
+#             total_orth_cost += orth_cost
+#         except RuntimeError as e:
+#             raise ValueError(
+#                 f"LoRA tensors under key '{base_name}' have inconsistent shapes:"
+#                 f" {[t.shape for t in tensors]}"
+#             ) from e
+
+#     return total_subspace_sep, total_orth_cost
+
+
+def compute_subspace_losses(model, config, distance_type='standard', weight_func='mean'):
+    """
+    モデル内のLoRA行列間の部分空間分離損失を計算する。
+
+    Args:
+        model: PyTorchモデル
+        config: 設定オブジェクト
+        distance_type (str): 計算する距離の種類 ('standard' or 'weighted')
+    """
+    lora_weights = {name: param for name, param in model.named_parameters() if 'lora_tasks_B' in name}
     head_regex = re.compile(r'\.lora_tasks_B')
-
     groups = defaultdict(list)
 
     for name, tensor in lora_weights.items():
@@ -537,14 +655,28 @@ def compute_subspace_losses(model, config):
 
     device = next(model.parameters()).device
     total_subspace_sep = torch.zeros((), device=device)
-    total_orth_cost = torch.zeros((), device=device)
+    total_orth_cost = torch.zeros((), device=device)  # orth_costは標準版でのみ計算
 
     for base_name, tensors in groups.items():
         try:
-            lora_list = torch.stack(groups[base_name][:len(config.TASKS)])
-            subspace_sep_value, orth_cost = measure_subspace_separation(lora_list)
-            total_subspace_sep += subspace_sep_value
-            total_orth_cost += orth_cost
+            # config.TASKSの数に応じてテンソルをスタック
+            lora_list = torch.stack(groups[base_name])
+
+            if distance_type == 'standard':
+                # 元の関数を呼び出す
+                subspace_sep_value, orth_cost = measure_subspace_separation(lora_list)
+                total_subspace_sep += subspace_sep_value
+                total_orth_cost += orth_cost
+            elif distance_type == 'weighted':
+                # 新しい加重距離関数を呼び出す
+                # orth_costは加重版では直接的な意味を持たないため0とする
+                subspace_sep_value = measure_weighted_subspace_separation(lora_list, weight_func=weight_func)
+                total_subspace_sep += subspace_sep_value
+                orth_cost = torch.tensor(0.0, device=device)  # or calculate if needed separately
+                total_orth_cost += orth_cost
+            else:
+                raise ValueError("distance_typeは 'standard' または 'weighted' である必要があります。")
+
         except RuntimeError as e:
             raise ValueError(
                 f"LoRA tensors under key '{base_name}' have inconsistent shapes:"

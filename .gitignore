@@ -155,3 +155,4 @@ pyrightconfig.json
 
 # dataset
 data/PASCAL_MT
+analyze_weighted_chordal
