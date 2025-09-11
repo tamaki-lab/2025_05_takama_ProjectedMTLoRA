@@ -365,8 +365,10 @@ def train_one_epoch(
             add_extra_loss = config.MODEL.MTLORA.DS_ENABLED and config.MTL
 
             if add_extra_loss:
+                targets = config.MODEL.MTLORA.DS_TARGET_LORA_GROUP
                 distance_type = config.MODEL.MTLORA.DS_DISTANCE_TYPE
-                subsep_loss, orth_loss = compute_subspace_losses(model, config, distance_type=distance_type)
+                subsep_loss, orth_loss = compute_subspace_losses(
+                    model, target_lora_group=targets, distance_type=distance_type)
                 subsep_loss = config.MODEL.MTLORA.DS_SUBSEP_THRESHOLD * subsep_loss
                 orth_loss = config.MODEL.MTLORA.DS_ORTH_THRESHOLD * orth_loss
                 loss = base_loss - subsep_loss + orth_loss

@@ -636,46 +636,64 @@ def measure_weighted_subspace_separation(lora_list: torch.Tensor, weight_func: s
 #     return total_subspace_sep, total_orth_cost
 
 
-def compute_subspace_losses(model, config, distance_type='standard', weight_func='mean'):
+def compute_subspace_losses(model, target_lora_group, distance_type, weight_func='mean'):
     """
-    モデル内のLoRA行列間の部分空間分離損失を計算する。
+    Computes the subspace separation loss between LoRA matrices in the model.
 
     Args:
-        model: PyTorchモデル
-        config: 設定オブジェクト
-        distance_type (str): 計算する距離の種類 ('standard' or 'weighted')
+        model: The PyTorch model.
+        target_lora_group (str): The target LoRA task group to compute ('encoder', 'decoder', or 'both').
+        distance_type (str): The type of distance to compute ('standard' or 'weighted').
+        weight_func (str): The weight function to use for weighted distance ('mean' or 'product').
     """
-    lora_weights = {name: param for name, param in model.named_parameters() if 'lora_tasks_B' in name}
-    head_regex = re.compile(r'\.lora_tasks_B')
-    groups = defaultdict(list)
+    # Dynamically set the target parameter names and regex based on target_lora_group
+    if target_lora_group == 'encoder':
+        patterns_to_find = ['lora_tasks_A']
+    elif target_lora_group == 'decoder':
+        patterns_to_find = ['lora_tasks_B']
+    elif target_lora_group == 'both':
+        patterns_to_find = ['lora_tasks_A', 'lora_tasks_B']
+    else:
+        raise ValueError("target_lora_group must be 'encoder', 'decoder', or 'both'.")
 
+    # Collect all LoRA weights that match the specified patterns
+    lora_weights = {
+        name: param for name, param in model.named_parameters()
+        if any(p in name for p in patterns_to_find)
+    }
+
+    groups = defaultdict(list)
     for name, tensor in lora_weights.items():
-        base_name = head_regex.split(name)[0]
+        # Use regex to extract the base layer name
+        base_name = name.rsplit('.', 1)[0]
         groups[base_name].append(tensor)
 
     device = next(model.parameters()).device
     total_subspace_sep = torch.zeros((), device=device)
-    total_orth_cost = torch.zeros((), device=device)  # orth_costは標準版でのみ計算
+    total_orth_cost = torch.zeros((), device=device)
 
     for base_name, tensors in groups.items():
         try:
-            # config.TASKSの数に応じてテンソルをスタック
-            lora_list = torch.stack(groups[base_name])
+            # Stack LoRA tensors belonging to the same base layer
+            lora_list = torch.stack(tensors)
 
             if distance_type == 'standard':
-                # 元の関数を呼び出す
+                # Call the original function
+                if 'lora_tasks_A' in base_name:
+                    lora_list = lora_list.transpose(1, 2)
                 subspace_sep_value, orth_cost = measure_subspace_separation(lora_list)
                 total_subspace_sep += subspace_sep_value
                 total_orth_cost += orth_cost
             elif distance_type == 'weighted':
-                # 新しい加重距離関数を呼び出す
-                # orth_costは加重版では直接的な意味を持たないため0とする
+                # Call the new weighted distance function
+                if 'lora_tasks_A' in base_name:
+                    lora_list = lora_list.transpose(1, 2)
                 subspace_sep_value = measure_weighted_subspace_separation(lora_list, weight_func=weight_func)
                 total_subspace_sep += subspace_sep_value
-                orth_cost = torch.tensor(0.0, device=device)  # or calculate if needed separately
+                orth_cost = torch.tensor(0.0, device=device)
                 total_orth_cost += orth_cost
             else:
-                raise ValueError("distance_typeは 'standard' または 'weighted' である必要があります。")
+                raise ValueError("distance_type must be 'standard' or 'weighted'.")
 
         except RuntimeError as e:
             raise ValueError(
